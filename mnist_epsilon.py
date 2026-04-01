@@ -48,7 +48,6 @@ def test_mnist(model, device, test_loader):
             pred = output.argmax(dim=1, keepdim=True)
             correct += pred.eq(target.view_as(pred)).sum().item()
     accuracy = 100. * correct / len(test_loader.dataset)
-    print(f"Accuracy: {accuracy:.2f}%")
     return accuracy
 
 def fgsm_targeted(model, x, target, eps):
@@ -106,6 +105,7 @@ def run_attack(model, device, test_loader, attack_type, eps, target_class=7):
             if total >= 100: break
             data, target = data_batch[b:b+1], target_batch[b:b+1]
             if "targeted" in attack_type and target.item() == target_class: continue
+            
             if attack_type == "targeted_fgsm":
                 adv = fgsm_targeted(model, data, torch.tensor([target_class]).to(device), eps)
             elif attack_type == "untargeted_fgsm":
@@ -114,6 +114,7 @@ def run_attack(model, device, test_loader, attack_type, eps, target_class=7):
                 adv = pgd_targeted(model, data, torch.tensor([target_class]).to(device), 40, eps, 0.01)
             elif attack_type == "untargeted_pgd":
                 adv = pgd_untargeted(model, data, target, 40, eps, 0.01)
+            
             output = model(adv)
             pred = output.argmax(dim=1, keepdim=True)
             if "targeted" in attack_type:
@@ -121,28 +122,48 @@ def run_attack(model, device, test_loader, attack_type, eps, target_class=7):
             else:
                 if pred.item() != target.item(): success += 1
             total += 1
-            if total <= 5:
+            
+            if eps == 0.3 and total <= 5:
                 plt.figure(figsize=(9, 3))
                 plt.subplot(1, 3, 1); plt.imshow(data.squeeze().detach().cpu().numpy(), cmap='gray')
                 plt.subplot(1, 3, 2); plt.imshow(adv.squeeze().detach().cpu().numpy(), cmap='gray')
                 plt.subplot(1, 3, 3); plt.imshow((adv - data).squeeze().detach().cpu().numpy(), cmap='gray')
-                plt.savefig(f'results/{attack_type}_{total}.png'); plt.close()
+                plt.savefig(f'results/{attack_type}_eps{eps}_{total}.png'); plt.close()
         if total >= 100: break
-    print(f"{attack_type} success rate: {100.*success/total:.2f}%")
+    return 100. * success / total
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
     transform = transforms.Compose([transforms.ToTensor()])
     train_loader = DataLoader(datasets.MNIST('./data', train=True, download=True, transform=transform), batch_size=64, shuffle=True)
     test_loader = DataLoader(datasets.MNIST('./data', train=False, transform=transform), batch_size=64, shuffle=False)
+    
     model = MNISTModel().to(device)
     optimizer = optim.Adam(model.parameters(), lr=0.001)
+    
+    print("--- Training Model ---")
     for epoch in range(1, 6):
         train_mnist(model, device, train_loader, optimizer, epoch)
-        if test_mnist(model, device, test_loader) >= 95.0: break
-    torch.save(model.state_dict(), "mnist_model.pt")
-    for attack in ["targeted_fgsm", "untargeted_fgsm", "targeted_pgd", "untargeted_pgd"]:
-        run_attack(model, device, test_loader, attack, 0.3)
+        acc = test_mnist(model, device, test_loader)
+        print(f"Epoch {epoch} Accuracy: {acc:.2f}%")
+        if acc >= 95.0: break
+
+    attacks = ["targeted_fgsm", "untargeted_fgsm", "targeted_pgd", "untargeted_pgd"]
+    epsilons = [0.05, 0.1, 0.2, 0.3]
+    summary_results = {a: [] for a in attacks}
+
+    print("\n--- Running Attacks ---")
+    for attack in attacks:
+        for eps in epsilons:
+            sr = run_attack(model, device, test_loader, attack, eps)
+            summary_results[attack].append(sr)
+
+    print("\n" + "="*65)
+    print(f"{'Attack Type':<20} | {'eps=0.05':<8} | {'eps=0.1':<8} | {'eps=0.2':<8} | {'eps=0.3':<8}")
+    print("-" * 65)
+    for attack, srs in summary_results.items():
+        print(f"{attack:<20} | {srs[0]:<8.2f} | {srs[1]:<8.2f} | {srs[2]:<8.2f} | {srs[3]:<8.2f}")
+    print("="*65)
 
 if __name__ == '__main__':
     main()

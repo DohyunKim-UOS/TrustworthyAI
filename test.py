@@ -1,0 +1,186 @@
+import torch
+import torch.nn as nn
+import torch.nn.functional as F
+import torch.optim as optim
+from torchvision import datasets, transforms, models
+from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
+import os
+
+class MNISTModel(nn.Module):
+    def __init__(self):
+        super(MNISTModel, self).__init__()
+        self.conv1 = nn.Conv2d(1, 32, kernel_size=3, stride=1, padding=1)
+        self.conv2 = nn.Conv2d(32, 64, kernel_size=3, stride=1, padding=1)
+        self.dropout1 = nn.Dropout(0.25)
+        self.dropout2 = nn.Dropout(0.5)
+        self.fc1 = nn.Linear(12544, 128)
+        self.fc2 = nn.Linear(128, 10)
+
+    def forward(self, x):
+        x = F.relu(self.conv1(x))
+        x = F.relu(self.conv2(x))
+        x = F.max_pool2d(x, 2)
+        x = self.dropout1(x)
+        x = torch.flatten(x, 1)
+        x = F.relu(self.fc1(x))
+        x = self.dropout2(x)
+        x = self.fc2(x)
+        return x
+
+def train_model(model, device, train_loader, optimizer):
+    model.train()
+    for batch_idx, (data, target) in enumerate(train_loader):
+        data, target = data.to(device), target.to(device)
+        optimizer.zero_grad()
+        output = model(data)
+        loss = F.cross_entropy(output, target)
+        loss.backward()
+        optimizer.step()
+
+def test_model(model, device, test_loader):
+    model.eval()
+    correct = 0
+    with torch.no_grad():
+        for data, target in test_loader:
+            data, target = data.to(device), target.to(device)
+            output = model(data)
+            pred = output.argmax(dim=1, keepdim=True)
+            correct += pred.eq(target.view_as(pred)).sum().item()
+    return 100. * correct / len(test_loader.dataset)
+
+def fgsm_targeted(model, x, target, eps):
+    x.requires_grad_(True)
+    output = model(x)
+    loss = F.cross_entropy(output, target)
+    model.zero_grad()
+    loss.backward()
+    x_adv = x - eps * x.grad.data.sign()
+    return torch.clamp(x_adv, 0, 1)
+
+def fgsm_untargeted(model, x, label, eps):
+    x.requires_grad_(True)
+    output = model(x)
+    loss = F.cross_entropy(output, label)
+    model.zero_grad()
+    loss.backward()
+    x_adv = x + eps * x.grad.data.sign()
+    return torch.clamp(x_adv, 0, 1)
+
+def pgd_targeted(model, x, target, k, eps, eps_step):
+    x_adv = x.clone().detach()
+    for _ in range(k):
+        x_adv.requires_grad_(True)
+        output = model(x_adv)
+        loss = F.cross_entropy(output, target)
+        model.zero_grad()
+        loss.backward()
+        x_adv = x_adv - eps_step * x_adv.grad.data.sign()
+        x_adv = torch.max(torch.min(x_adv, x + eps), x - eps)
+        x_adv = torch.clamp(x_adv, 0, 1).detach()
+    return x_adv
+
+def pgd_untargeted(model, x, label, k, eps, eps_step):
+    x_adv = x.clone().detach()
+    for _ in range(k):
+        x_adv.requires_grad_(True)
+        output = model(x_adv)
+        loss = F.cross_entropy(output, label)
+        model.zero_grad()
+        loss.backward()
+        x_adv = x_adv + eps_step * x_adv.grad.data.sign()
+        x_adv = torch.max(torch.min(x_adv, x + eps), x - eps)
+        x_adv = torch.clamp(x_adv, 0, 1).detach()
+    return x_adv
+
+def run_attack(model, device, test_loader, dataset_name, attack_type, eps, target_class=7):
+    model.eval()
+    success = 0
+    total = 0
+    res_dir = f'results/{dataset_name}'
+    if not os.path.exists(res_dir): os.makedirs(res_dir)
+    
+    for data_batch, target_batch in test_loader:
+        data_batch, target_batch = data_batch.to(device), target_batch.to(device)
+        for b in range(data_batch.size(0)):
+            if total >= 100: break
+            data, target = data_batch[b:b+1], target_batch[b:b+1]
+            if "targeted" in attack_type and target.item() == target_class: continue
+            
+            if attack_type == "targeted_fgsm":
+                adv = fgsm_targeted(model, data, torch.tensor([target_class]).to(device), eps)
+            elif attack_type == "untargeted_fgsm":
+                adv = fgsm_untargeted(model, data, target, eps)
+            elif attack_type == "targeted_pgd":
+                adv = pgd_targeted(model, data, torch.tensor([target_class]).to(device), 40, eps, 0.01)
+            elif attack_type == "untargeted_pgd":
+                adv = pgd_untargeted(model, data, target, 40, eps, 0.01)
+            
+            output = model(adv)
+            pred = output.argmax(dim=1, keepdim=True)
+            if "targeted" in attack_type:
+                if pred.item() == target_class: success += 1
+            else:
+                if pred.item() != target.item(): success += 1
+            total += 1
+            
+            if eps == 0.3 and total <= 5:
+                plt.figure(figsize=(9, 3))
+                img = data.squeeze().detach().cpu().numpy()
+                adv_img = adv.squeeze().detach().cpu().numpy()
+                if dataset_name == "CIFAR10":
+                    img = img.transpose(1, 2, 0)
+                    adv_img = adv_img.transpose(1, 2, 0)
+                plt.subplot(1, 3, 1); plt.imshow(img, cmap='gray' if dataset_name=="MNIST" else None)
+                plt.subplot(1, 3, 2); plt.imshow(adv_img, cmap='gray' if dataset_name=="MNIST" else None)
+                plt.subplot(1, 3, 3); plt.imshow((adv_img - img).sum(axis=2) if dataset_name=="CIFAR10" else (adv_img-img), cmap='gray')
+                plt.savefig(f'{res_dir}/{attack_type}_eps{eps}_{total}.png'); plt.close()
+        if total >= 100: break
+    return 100. * success / total
+
+def main():
+    device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
+    epsilons = [0.05, 0.1, 0.2, 0.3]
+    attacks = ["targeted_fgsm", "untargeted_fgsm", "targeted_pgd", "untargeted_pgd"]
+
+    datasets_info = {
+        "MNIST": (MNISTModel(), transforms.Compose([transforms.ToTensor()])),
+        "CIFAR10": (models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1), 
+                    transforms.Compose([transforms.Resize((224, 224)), transforms.ToTensor()]))
+    }
+    
+    for d_name, (model, transform) in datasets_info.items():
+        print(f"\n--- Processing {d_name} ---")
+        if d_name == "CIFAR10":
+            model.fc = nn.Linear(model.fc.in_features, 10)
+        model = model.to(device)
+        
+        train_set = getattr(datasets, d_name)('./data', train=True, download=True, transform=transform)
+        test_set = getattr(datasets, d_name)('./data', train=False, transform=transform)
+        train_loader = DataLoader(train_set, batch_size=64, shuffle=True)
+        test_loader = DataLoader(test_set, batch_size=64, shuffle=False)
+        
+        optimizer = optim.Adam(model.parameters(), lr=0.001)
+        target_acc = 95.0 if d_name == "MNIST" else 80.0
+        
+        for epoch in range(1, 11):
+            train_model(model, device, train_loader, optimizer)
+            acc = test_model(model, device, test_loader)
+            print(f"Epoch {epoch} Accuracy: {acc:.2f}%")
+            if acc >= target_acc: break
+
+        summary = {a: [] for a in attacks}
+        for attack in attacks:
+            for eps in epsilons:
+                sr = run_attack(model, device, test_loader, d_name, attack, eps)
+                summary[attack].append(sr)
+
+        print("\n" + "="*65)
+        print(f"{d_name} Results | {'eps=0.05':<8} | {'eps=0.1':<8} | {'eps=0.2':<8} | {'eps=0.3':<8}")
+        print("-" * 65)
+        for attack, srs in summary.items():
+            print(f"{attack:<20} | {srs[0]:<8.2f} | {srs[1]:<8.2f} | {srs[2]:<8.2f} | {srs[3]:<8.2f}")
+        print("="*65)
+
+if __name__ == '__main__':
+    main()
