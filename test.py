@@ -6,9 +6,9 @@ from torchvision import datasets, transforms, models
 from torch.utils.data import DataLoader
 import matplotlib.pyplot as plt
 import os
-from tqdm import tqdm # ÁøÇà·ü Ç¥½Ã¸¦ À§ÇÑ ¶óÀÌºê·¯¸®
+from tqdm import tqdm # ì§„í–‰ë¥  í‘œì‹œë¥¼ ìœ„í•œ ë¼ì´ë¸ŒëŸ¬ë¦¬
 
-#  MNIST¸¦ À§ÇÑ °£´ÜÇÑ CNN ±¸Á¶
+#  MNISTë¥¼ ìœ„í•œ ê°„ë‹¨í•œ CNN êµ¬ì¡°
 class MNISTModel(nn.Module):
     def __init__(self):
         super(MNISTModel, self).__init__()
@@ -32,7 +32,7 @@ class MNISTModel(nn.Module):
 
 def train_model(model, device, train_loader, optimizer, desc):
     model.train()
-    # tqdmÀ¸·Î ÇĞ½À ÁøÇà·ü Ç¥½Ã
+    # tqdmìœ¼ë¡œ í•™ìŠµ ì§„í–‰ë¥  í‘œì‹œ
     pbar = tqdm(train_loader, desc=desc, leave=False)
     for data, target in pbar:
         data, target = data.to(device), target.to(device)
@@ -54,27 +54,27 @@ def test_model(model, device, test_loader, desc):
             correct += pred.eq(target.view_as(pred)).sum().item()
     return 100. * correct / len(test_loader.dataset)
 
-# [cite: 35] Targeted FGSM ±¸Çö
+# [cite: 35] Targeted FGSM êµ¬í˜„
 def fgsm_targeted(model, x, target, eps):
     x.requires_grad_(True)
     output = model(x)
     loss = F.cross_entropy(output, target)
     model.zero_grad()
     loss.backward()
-    x_adv = x - eps * x.grad.data.sign() # ¼Õ½Ç ÃÖ¼ÒÈ­¸¦ À§ÇØ ¸¶ÀÌ³Ê½º »ç¿ë [cite: 48]
+    x_adv = x - eps * x.grad.data.sign() # ì†ì‹¤ ìµœì†Œí™”ë¥¼ ìœ„í•´ ë§ˆì´ë„ˆìŠ¤ ì‚¬ìš© [cite: 48]
     return torch.clamp(x_adv, 0, 1)
 
-# [cite: 60] Untargeted FGSM ±¸Çö
+# [cite: 60] Untargeted FGSM êµ¬í˜„
 def fgsm_untargeted(model, x, label, eps):
     x.requires_grad_(True)
     output = model(x)
     loss = F.cross_entropy(output, label)
     model.zero_grad()
     loss.backward()
-    x_adv = x + eps * x.grad.data.sign() # ¼Õ½Ç ÃÖ´ëÈ­¸¦ À§ÇØ ÇÃ·¯½º »ç¿ë [cite: 73]
+    x_adv = x + eps * x.grad.data.sign() # ì†ì‹¤ ìµœëŒ€í™”ë¥¼ ìœ„í•´ í”ŒëŸ¬ìŠ¤ ì‚¬ìš© [cite: 73]
     return torch.clamp(x_adv, 0, 1)
 
-# [cite: 80] Targeted PGD ±¸Çö
+# [cite: 80] Targeted PGD êµ¬í˜„
 def pgd_targeted(model, x, target, k, eps, eps_step):
     x_adv = x.clone().detach()
     for _ in range(k):
@@ -84,7 +84,7 @@ def pgd_targeted(model, x, target, k, eps, eps_step):
         model.zero_grad()
         loss.backward()
         x_adv = x_adv - eps_step * x_adv.grad.data.sign()
-        # [cite: 106] ¿øº» ÀÌ¹ÌÁö ÁÖº¯ÀÇ epsilon-ball·Î Åõ¿µ(Projection)
+        # [cite: 106] ì›ë³¸ ì´ë¯¸ì§€ ì£¼ë³€ì˜ epsilon-ballë¡œ íˆ¬ì˜(Projection)
         x_adv = torch.max(torch.min(x_adv, x + eps), x - eps)
         x_adv = torch.clamp(x_adv, 0, 1).detach()
     return x_adv
@@ -109,7 +109,7 @@ def run_attack(model, device, test_loader, dataset_name, attack_type, eps, targe
     res_dir = f'results/{dataset_name}'
     if not os.path.exists(res_dir): os.makedirs(res_dir)
     
-    # °ø°İ ÁøÇà·ü Ç¥½Ã (ÃÖ´ë 100°³ »ùÇÃ) [cite: 116]
+    # ê³µê²© ì§„í–‰ë¥  í‘œì‹œ (ìµœëŒ€ 100ê°œ ìƒ˜í”Œ) [cite: 116]
     pbar = tqdm(total=100, desc=f"Attacking {dataset_name} ({attack_type})", leave=False)
     
     for data_batch, target_batch in test_loader:
@@ -119,7 +119,7 @@ def run_attack(model, device, test_loader, dataset_name, attack_type, eps, targe
             data, target = data_batch[b:b+1], target_batch[b:b+1]
             if "targeted" in attack_type and target.item() == target_class: continue
             
-            # °ø°İ À¯Çüº° ½ÇÇà
+            # ê³µê²© ìœ í˜•ë³„ ì‹¤í–‰
             if attack_type == "targeted_fgsm":
                 adv = fgsm_targeted(model, data, torch.tensor([target_class]).to(device), eps)
             elif attack_type == "untargeted_fgsm":
@@ -132,7 +132,7 @@ def run_attack(model, device, test_loader, dataset_name, attack_type, eps, targe
             output = model(adv)
             pred = output.argmax(dim=1, keepdim=True)
             
-            # [cite: 117, 118] °ø°İ ¼º°ø ¿©ºÎ ÆÇ´Ü
+            # [cite: 117, 118] ê³µê²© ì„±ê³µ ì—¬ë¶€ íŒë‹¨
             if "targeted" in attack_type:
                 if pred.item() == target_class: success += 1
             else:
@@ -141,7 +141,7 @@ def run_attack(model, device, test_loader, dataset_name, attack_type, eps, targe
             total += 1
             pbar.update(1)
             
-            # ½Ã°¢È­ ÀúÀå (5°³ »ùÇÃ) [cite: 121]
+            # ì‹œê°í™” ì €ì¥ (5ê°œ ìƒ˜í”Œ) [cite: 121]
             if eps == 0.3 and total <= 5:
                 plt.figure(figsize=(9, 3))
                 img = data.squeeze().detach().cpu().numpy()
@@ -162,7 +162,7 @@ def main():
     epsilons = [0.05, 0.1, 0.2, 0.3]
     attacks = ["targeted_fgsm", "untargeted_fgsm", "targeted_pgd", "untargeted_pgd"]
 
-    #  CIFAR-10Àº »çÀü ÇĞ½ÀµÈ ResNet-18 »ç¿ë
+    #  CIFAR-10ì€ ì‚¬ì „ í•™ìŠµëœ ResNet-18 ì‚¬ìš©
     datasets_info = {
         "MNIST": (MNISTModel(), transforms.Compose([transforms.ToTensor()])),
         "CIFAR10": (models.resnet18(weights=models.ResNet18_Weights.IMAGENET1K_V1), 
@@ -172,7 +172,7 @@ def main():
     for d_name, (model, transform) in datasets_info.items():
         print(f"\n[Step] Processing {d_name}")
         if d_name == "CIFAR10":
-            model.fc = nn.Linear(model.fc.in_features, 10) # 10°³ Å¬·¡½º·Î ¼öÁ¤
+            model.fc = nn.Linear(model.fc.in_features, 10) # 10ê°œ í´ë˜ìŠ¤ë¡œ ìˆ˜ì •
         model = model.to(device)
         
         train_set = getattr(datasets, d_name)('./data', train=True, download=True, transform=transform)
@@ -181,10 +181,10 @@ def main():
         test_loader = DataLoader(test_set, batch_size=64, shuffle=False)
         
         optimizer = optim.Adam(model.parameters(), lr=0.001)
-        # [cite: 28] Á¤È®µµ ¸ñÇ¥Ä¡ ¼³Á¤
+        # [cite: 28] ì •í™•ë„ ëª©í‘œì¹˜ ì„¤ì •
         target_acc = 95.0 if d_name == "MNIST" else 80.0
         
-        # ¼øÂ÷Àû ÇĞ½À ÁøÇà 
+        # ìˆœì°¨ì  í•™ìŠµ ì§„í–‰ 
         for epoch in range(1, 11):
             train_model(model, device, train_loader, optimizer, f"{d_name} Train Epoch {epoch}")
             acc = test_model(model, device, test_loader, f"{d_name} Testing")
@@ -199,7 +199,7 @@ def main():
                 sr = run_attack(model, device, test_loader, d_name, attack, eps)
                 summary[attack].append(sr)
 
-        # ¿ä¾à °á°ú Ãâ·Â 
+        # ìš”ì•½ ê²°ê³¼ ì¶œë ¥ 
         print("\n" + "="*65)
         print(f"{d_name} Results | {'eps=0.05':<8} | {'eps=0.1':<8} | {'eps=0.2':<8} | {'eps=0.3':<8}")
         print("-" * 65)
