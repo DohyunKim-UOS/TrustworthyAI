@@ -4,6 +4,8 @@ import torch.nn.functional as F
 import torch.optim as optim
 from torchvision import datasets, transforms
 from torch.utils.data import DataLoader
+import matplotlib.pyplot as plt
+import os
 
 class MNISTModel(nn.Module):
     def __init__(self):
@@ -12,7 +14,7 @@ class MNISTModel(nn.Module):
         self.conv2 = nn.Conv2d(32, 64, kernel_size=3, stride=1, padding=1)
         self.dropout1 = nn.Dropout(0.25)
         self.dropout2 = nn.Dropout(0.5)
-        self.fc1 = nn.Linear(12544, 128) # 64 * 14 * 14 (Maxpool 이후 크기)
+        self.fc1 = nn.Linear(12544, 128)
         self.fc2 = nn.Linear(128, 10)
 
     def forward(self, x):
@@ -25,7 +27,7 @@ class MNISTModel(nn.Module):
         x = self.dropout2(x)
         x = self.fc2(x)
         return x
-    
+
 def train_mnist(model, device, train_loader, optimizer, epoch):
     model.train()
     for batch_idx, (data, target) in enumerate(train_loader):
@@ -35,54 +37,112 @@ def train_mnist(model, device, train_loader, optimizer, epoch):
         loss = F.cross_entropy(output, target)
         loss.backward()
         optimizer.step()
-        if batch_idx % 100 == 0:
-            print(f"Train Epoch: {epoch} [{batch_idx * len(data)}/{len(train_loader.dataset)}] Loss: {loss.item():.6f}")
 
 def test_mnist(model, device, test_loader):
     model.eval()
-    test_loss = 0
     correct = 0
     with torch.no_grad():
         for data, target in test_loader:
             data, target = data.to(device), target.to(device)
             output = model(data)
-            test_loss += F.cross_entropy(output, target, reduction='sum').item()
             pred = output.argmax(dim=1, keepdim=True)
             correct += pred.eq(target.view_as(pred)).sum().item()
-
-    test_loss /= len(test_loader.dataset)
     accuracy = 100. * correct / len(test_loader.dataset)
-    print(f"\nMNIST Test set: Average loss: {test_loss:.44f}, Accuracy: {correct}/{len(test_loader.dataset)} ({accuracy:.2f}%)\n")
+    print(f"Accuracy: {accuracy:.2f}%")
     return accuracy
+
+def fgsm_targeted(model, x, target, eps):
+    x.requires_grad_(True)
+    output = model(x)
+    loss = F.cross_entropy(output, target)
+    model.zero_grad()
+    loss.backward()
+    x_adv = x - eps * x.grad.data.sign()
+    return torch.clamp(x_adv, 0, 1)
+
+def fgsm_untargeted(model, x, label, eps):
+    x.requires_grad_(True)
+    output = model(x)
+    loss = F.cross_entropy(output, label)
+    model.zero_grad()
+    loss.backward()
+    x_adv = x + eps * x.grad.data.sign()
+    return torch.clamp(x_adv, 0, 1)
+
+def pgd_targeted(model, x, target, k, eps, eps_step):
+    x_adv = x.clone().detach()
+    for _ in range(k):
+        x_adv.requires_grad_(True)
+        output = model(x_adv)
+        loss = F.cross_entropy(output, target)
+        model.zero_grad()
+        loss.backward()
+        x_adv = x_adv - eps_step * x_adv.grad.data.sign()
+        x_adv = torch.max(torch.min(x_adv, x + eps), x - eps)
+        x_adv = torch.clamp(x_adv, 0, 1).detach()
+    return x_adv
+
+def pgd_untargeted(model, x, label, k, eps, eps_step):
+    x_adv = x.clone().detach()
+    for _ in range(k):
+        x_adv.requires_grad_(True)
+        output = model(x_adv)
+        loss = F.cross_entropy(output, label)
+        model.zero_grad()
+        loss.backward()
+        x_adv = x_adv + eps_step * x_adv.grad.data.sign()
+        x_adv = torch.max(torch.min(x_adv, x + eps), x - eps)
+        x_adv = torch.clamp(x_adv, 0, 1).detach()
+    return x_adv
+
+def run_attack(model, device, test_loader, attack_type, eps, target_class=7):
+    model.eval()
+    success = 0
+    total = 0
+    if not os.path.exists('results'): os.makedirs('results')
+    for data_batch, target_batch in test_loader:
+        data_batch, target_batch = data_batch.to(device), target_batch.to(device)
+        for b in range(data_batch.size(0)):
+            if total >= 100: break
+            data, target = data_batch[b:b+1], target_batch[b:b+1]
+            if "targeted" in attack_type and target.item() == target_class: continue
+            if attack_type == "targeted_fgsm":
+                adv = fgsm_targeted(model, data, torch.tensor([target_class]).to(device), eps)
+            elif attack_type == "untargeted_fgsm":
+                adv = fgsm_untargeted(model, data, target, eps)
+            elif attack_type == "targeted_pgd":
+                adv = pgd_targeted(model, data, torch.tensor([target_class]).to(device), 40, eps, 0.01)
+            elif attack_type == "untargeted_pgd":
+                adv = pgd_untargeted(model, data, target, 40, eps, 0.01)
+            output = model(adv)
+            pred = output.argmax(dim=1, keepdim=True)
+            if "targeted" in attack_type:
+                if pred.item() == target_class: success += 1
+            else:
+                if pred.item() != target.item(): success += 1
+            total += 1
+            if total <= 5:
+                plt.figure(figsize=(9, 3))
+                plt.subplot(1, 3, 1); plt.imshow(data.squeeze().detach().cpu().numpy(), cmap='gray')
+                plt.subplot(1, 3, 2); plt.imshow(adv.squeeze().detach().cpu().numpy(), cmap='gray')
+                plt.subplot(1, 3, 3); plt.imshow((adv - data).squeeze().detach().cpu().numpy(), cmap='gray')
+                plt.savefig(f'results/{attack_type}_{total}.png'); plt.close()
+        if total >= 100: break
+    print(f"{attack_type} success rate: {100.*success/total:.2f}%")
 
 def main():
     device = torch.device("cuda" if torch.cuda.is_available() else "cpu")
-    batch_size = 64
-    epochs = 5
-
-    transform = transforms.Compose([
-        transforms.ToTensor(),
-        transforms.Normalize((0.1307,), (0.3081,))
-    ])
-
-    train_dataset = datasets.MNIST('./data', train=True, download=True, transform=transform)
-    test_dataset = datasets.MNIST('./data', train=False, transform=transform)
-
-    train_loader = DataLoader(train_dataset, batch_size=batch_size, shuffle=True)
-    test_loader = DataLoader(test_dataset, batch_size=batch_size, shuffle=False)
-
+    transform = transforms.Compose([transforms.ToTensor()])
+    train_loader = DataLoader(datasets.MNIST('./data', train=True, download=True, transform=transform), batch_size=64, shuffle=True)
+    test_loader = DataLoader(datasets.MNIST('./data', train=False, transform=transform), batch_size=64, shuffle=False)
     model = MNISTModel().to(device)
     optimizer = optim.Adam(model.parameters(), lr=0.001)
-
-    print("--- Starting MNIST Training ---")
-    for epoch in range(1, epochs + 1):
+    for epoch in range(1, 6):
         train_mnist(model, device, train_loader, optimizer, epoch)
-        acc = test_mnist(model, device, test_loader)
-        
-        if acc >= 95.0:
-            print("Target accuracy reached!")
-            torch.save(model.state_dict(), "mnist_model.pt")
-            break
+        if test_mnist(model, device, test_loader) >= 95.0: break
+    torch.save(model.state_dict(), "mnist_model.pt")
+    for attack in ["targeted_fgsm", "untargeted_fgsm", "targeted_pgd", "untargeted_pgd"]:
+        run_attack(model, device, test_loader, attack, 0.3)
 
 if __name__ == '__main__':
     main()
